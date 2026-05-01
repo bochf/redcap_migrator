@@ -1,0 +1,15 @@
+# Core
+sqlalchemy>=2.0
+requests>=2.31
+pyyaml>=6.0
+click>=8.1
+python-dotenv>=1.0
+
+# DB drivers — install only what you need:
+psycopg2-binary>=2.9   # PostgreSQL
+# cx_Oracle>=8.3       # Oracle
+# pyodbc>=5.0          # SQL Server / ODBC
+
+# Dev / testing
+pytest>=7.4
+pytest-cov>=4.1

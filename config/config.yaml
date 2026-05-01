@@ -1,0 +1,23 @@
+redcap:
+  url: "https://redcap.yourinstitution.edu/api/"
+  projects:
+    - token: "YOUR_API_TOKEN_HERE"
+      name: "study_example"
+    # Add more projects as needed:
+    # - token: "ANOTHER_TOKEN"
+    #   name: "study_cardio"
+
+target_db:
+  dialect: "postgresql"        # postgresql | oracle | mssql | sqlite
+  host: "localhost"
+  port: 5432
+  database: "redcap_dw"
+  username: "migrator"
+  password: "secret"
+  schema: "redcap"             # DB schema/namespace prefix
+
+migration:
+  batch_size: 500
+  incremental: true            # false = full reload every run
+  log_level: "INFO"
+  log_file: "migration.log"    # set to null to log to stdout only

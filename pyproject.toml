@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redcap-migrator"
+version = "0.1.0"
+description = "Migrate REDCap projects to any RDBMS with auto schema management"
+requires-python = ">=3.10"
+dependencies = [
+    "sqlalchemy>=2.0",
+    "requests>=2.31",
+    "pyyaml>=6.0",
+    "click>=8.1",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+postgresql = ["psycopg2-binary>=2.9"]
+oracle     = ["cx_Oracle>=8.3"]
+mssql      = ["pyodbc>=5.0"]
+
+[project.scripts]
+redcap-migrate = "redcap_migrator.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["."]
