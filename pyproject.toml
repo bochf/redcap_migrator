@@ -9,7 +9,6 @@ description = "Migrate REDCap projects to any RDBMS with auto schema management"
 requires-python = ">=3.10"
 dependencies = [
     "sqlalchemy>=2.0",
-    "requests>=2.31",
     "pyyaml>=6.0",
     "click>=8.1",
     "python-dotenv>=1.0",
