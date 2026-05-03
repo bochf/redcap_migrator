@@ -2,19 +2,12 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
-import requests
-import redcap
+from redcap import Project
 
 log = logging.getLogger(__name__)
-
-_RETRY_STATUSES = {429, 500, 502, 503, 504}
-_MAX_RETRIES = 4
-_BACKOFF_BASE = 2  # seconds
-
 
 @dataclass
 class REDCapProject:
@@ -27,10 +20,9 @@ class REDCapClient:
     """Thin wrapper around the REDCap REST API."""
 
     def __init__(self, project: REDCapProject, timeout: int = 120):
-        self._project = redcap.Project(project.url, project.token)
+        self._project = Project(project.url, project.token)
         self.project = project
         self.timeout = timeout
-        self._session = requests.Session()
 
     # ------------------------------------------------------------------
     # Public API methods
@@ -44,9 +36,6 @@ class REDCapClient:
 
     def get_instruments(self) -> list[dict]:
         return self._project.export_instruments(format_type="json")
-
-    def get_instruments(self) -> list[dict]:
-        return self._post({"content": "instrument"})
 
     def get_events(self) -> list[dict]:
         return self._project.export_events(format_type="json")
