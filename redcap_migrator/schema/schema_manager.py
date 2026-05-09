@@ -51,6 +51,38 @@ class SchemaManager:
         self._meta.create_all(self.engine, tables=list(self._system_tables()))
         log.info("System tables verified.")
 
+    def dry_run_ensure_system_tables(self) -> list[str]:
+        """Describe the system tables that would be created for a dry run."""
+        inspector = inspect(self.engine)
+        existing = inspector.get_table_names(schema=self.db_schema)
+        plan: list[str] = []
+
+        system_table_names = {
+            "migration_runs",
+            "migration_checkpoints",
+            "redcap_projects",
+            "redcap_instruments",
+            "redcap_events",
+        }
+
+        plan.append(f"Target database schema: {self.db_schema}")
+        plan.append("")
+
+        for table_name in sorted(system_table_names):
+            if table_name in existing:
+                plan.append(f"✓ Table {self.db_schema}.{table_name} already exists")
+            else:
+                plan.append(f"→ Create table {self.db_schema}.{table_name}")
+
+        to_create = [t for t in system_table_names if t not in existing]
+        plan.append("")
+        if to_create:
+            plan.append(f"Summary: {len(to_create)} table(s) would be created")
+        else:
+            plan.append("Summary: All system tables already exist")
+
+        return plan
+
     def sync_table(self, table_def: TableDef) -> None:
         """Create the table or add any columns that are new in the metadata."""
         inspector = inspect(self.engine)
@@ -66,6 +98,32 @@ class SchemaManager:
                     "Added %d column(s) to %s.%s: %s",
                     len(added), self.db_schema, table_def.table_name, added,
                 )
+
+    def dry_run_sync_table(self, table_def: TableDef) -> list[str]:
+        """Describe the schema changes that would be applied for a dry run."""
+        inspector = inspect(self.engine)
+        existing = inspector.get_table_names(schema=self.db_schema)
+        plan: list[str] = []
+
+        if table_def.table_name not in existing:
+            plan.append(f"Create table {self.db_schema}.{table_def.table_name}")
+            plan.append(f"Columns: {', '.join(c.name for c in table_def.columns)}")
+            return plan
+
+        existing_cols = {
+            c["name"]
+            for c in inspector.get_columns(table_def.table_name, schema=self.db_schema)
+        }
+        missing = [c.name for c in table_def.columns if c.name not in existing_cols]
+        if missing:
+            plan.append(
+                f"Add columns to {self.db_schema}.{table_def.table_name}: {', '.join(missing)}"
+            )
+        else:
+            plan.append(
+                f"Table {self.db_schema}.{table_def.table_name} is already up to date"
+            )
+        return plan
 
     def generate_views(self, table_defs: dict[str, TableDef]) -> None:
         """Create or replace BI-friendly views (prefixed v_)."""

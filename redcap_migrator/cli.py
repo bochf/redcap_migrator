@@ -44,32 +44,55 @@ def cli(ctx: click.Context, config: str) -> None:
 # Commands
 # ------------------------------------------------------------------
 
+
 @cli.command("init")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Show which system tables would be created without modifying the target database",
+)
 @click.pass_context
-def init_cmd(ctx: click.Context) -> None:
+def init_cmd(ctx: click.Context, dry_run: bool) -> None:
     """Create system tables in the target database."""
     cfg    = ctx.obj["cfg"]
     engine = ctx.obj["engine"]
     schema_mgr = SchemaManager(engine, cfg["target_db"]["schema"])
-    schema_mgr.ensure_system_tables()
-    click.echo("System tables created successfully.")
+    if dry_run:
+        tables_to_create = schema_mgr.dry_run_ensure_system_tables()
+        for table_desc in tables_to_create:
+            click.echo(table_desc)
+        click.echo("Dry run complete. No target changes applied.")
+    else:
+        schema_mgr.ensure_system_tables()
+        click.echo("System tables created successfully.")
 
 
 @cli.command("run")
 @click.option(
-    "--project", "-p",
+    "--project",
+    "-p",
     default=None,
     help="Run only this project name (default: all configured projects)",
 )
 @click.option(
-    "--full", is_flag=True, default=False,
+    "--full",
+    is_flag=True,
+    default=False,
     help="Force a full reload, ignoring incremental checkpoints",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="Show which source data would be migrated and what would happen on the target without modifying the target database",
 )
 @click.pass_context
 def run_cmd(
     ctx: click.Context,
     project: str | None,
     full: bool,
+    dry_run: bool,
 ) -> None:
     """Run the migration (incremental by default)."""
     cfg    = ctx.obj["cfg"]
@@ -78,7 +101,7 @@ def run_cmd(
     if full:
         cfg["migration"]["incremental"] = False
 
-    runner = MigrationRunner(cfg, engine)
+    runner = MigrationRunner(cfg, engine, dry_run=dry_run)
 
     if project:
         projects = [
@@ -92,7 +115,11 @@ def run_cmd(
     else:
         runner.run_all()
 
-    click.echo("Migration complete.")
+    click.echo(
+        "Migration complete."
+        if not dry_run
+        else "Dry run complete. No target changes applied."
+    )
 
 
 @cli.command("status")

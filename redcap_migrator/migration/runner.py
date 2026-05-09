@@ -30,12 +30,13 @@ class MigrationRunner:
       5. Record run status
     """
 
-    def __init__(self, config: dict, engine: Engine):
+    def __init__(self, config: dict, engine: Engine, dry_run: bool = False):
         self.cfg         = config
         self.engine      = engine
         self.db_schema   = config["target_db"]["schema"]
         self.incremental = config["migration"].get("incremental", True)
         self.batch_size  = config["migration"].get("batch_size", 500)
+        self.dry_run     = dry_run
 
         self.schema_mgr  = SchemaManager(engine, self.db_schema)
         self.tracker     = IncrementalTracker(engine, self.db_schema)
@@ -65,7 +66,10 @@ class MigrationRunner:
         started = datetime.now(timezone.utc)
 
         log.info("=== Starting run %s for project '%s' ===", run_id, project.name)
-        self.tracker.start_run(run_id, project.name, started)
+        if not self.dry_run:
+            self.tracker.start_run(run_id, project.name, started)
+        else:
+            log.info("[%s] Dry run enabled; target updates will be skipped.", project.name)
 
         total_exported = 0
         total_loaded   = 0
@@ -73,9 +77,12 @@ class MigrationRunner:
 
         try:
             # 1. Reference tables
-            self._sync_project_info(client, project.name)
-            self._sync_instruments(client, project.name)
-            self._sync_events(client, project.name)
+            if self.dry_run:
+                self._preview_project_reference_data(client, project.name)
+            else:
+                self._sync_project_info(client, project.name)
+                self._sync_instruments(client, project.name)
+                self._sync_events(client, project.name)
 
             # 2. Schema sync
             log.info("[%s] Fetching metadata…", project.name)
@@ -83,18 +90,25 @@ class MigrationRunner:
             analyzer   = MetadataAnalyzer(project.name)
             table_defs = analyzer.analyze(metadata)
 
-            self._snapshot_metadata(metadata, project.name)
+            if not self.dry_run:
+                self._snapshot_metadata(metadata, project.name)
 
             for table_def in table_defs.values():
-                self.schema_mgr.sync_table(table_def)
+                if self.dry_run:
+                    self._preview_table_sync(table_def)
+                else:
+                    self.schema_mgr.sync_table(table_def)
 
             # 3. Data load per form
             for table_def in table_defs.values():
                 form = table_def.source_form
-                since = (
-                    self.tracker.get_last_run_time(project.name, form)
-                    if self.incremental else None
-                )
+                if self.dry_run:
+                    since = None
+                else:
+                    since = (
+                        self.tracker.get_last_run_time(project.name, form)
+                        if self.incremental else None
+                    )
 
                 log.info(
                     "[%s] Loading form '%s'%s",
@@ -116,33 +130,161 @@ class MigrationRunner:
                     records, table_def.columns, run_id, started
                 )
 
-                self._bulk_upsert(table_def.table_name, rows)
-                total_loaded += len(rows)
+                if self.dry_run:
+                    self._preview_records_for_dry_run(
+                        project.name, table_def, records, rows
+                    )
+                    total_loaded += len(rows)
+                else:
+                    self._bulk_upsert(table_def.table_name, rows)
+                    total_loaded += len(rows)
 
-                self.tracker.record_checkpoint(
-                    run_id, project.name, form, len(rows)
-                )
-                log.info(
-                    "[%s] Loaded %d rows into %s.",
-                    project.name, len(rows), table_def.table_name,
-                )
+                    self.tracker.record_checkpoint(
+                        run_id, project.name, form, len(rows)
+                    )
+                    log.info(
+                        "[%s] Loaded %d rows into %s.",
+                        project.name, len(rows), table_def.table_name,
+                    )
 
             # 4. BI views
-            self.schema_mgr.generate_views(table_defs)
+            if self.dry_run:
+                self._preview_view_generation(table_defs)
+            else:
+                self.schema_mgr.generate_views(table_defs)
 
         except Exception as exc:
             error_msg = str(exc)
             log.error("[%s] Migration failed: %s", project.name, exc, exc_info=True)
-            self.tracker.finish_run(
-                run_id, "failed", total_exported, total_loaded, error_msg
-            )
+            if not self.dry_run:
+                self.tracker.finish_run(
+                    run_id, "failed", total_exported, total_loaded, error_msg
+                )
             raise
 
-        self.tracker.finish_run(run_id, "success", total_exported, total_loaded)
-        log.info(
-            "=== Run %s complete: %d exported, %d loaded ===",
-            run_id, total_exported, total_loaded,
+        if self.dry_run:
+            log.info(
+                "[%s] Dry run complete: %d source rows fetched, %d rows would be loaded. No target changes applied.",
+                project.name, total_exported, total_loaded,
+            )
+        else:
+            self.tracker.finish_run(run_id, "success", total_exported, total_loaded)
+            log.info(
+                "=== Run %s complete: %d exported, %d loaded ===",
+                run_id, total_exported, total_loaded,
+            )
+
+    # ------------------------------------------------------------------
+    # Dry run preview helpers
+    # ------------------------------------------------------------------
+
+    def _preview_project_reference_data(
+        self, client: REDCapClient, project_name: str
+    ) -> None:
+        info = client.get_project_info()
+        if isinstance(info, dict):
+            log.info(
+                "[%s] Source project info: id=%s title=%s",
+                project_name,
+                info.get("project_id"),
+                info.get("project_title"),
+            )
+        instruments = client.get_instruments()
+        self._log_preview_list(
+            project_name,
+            instruments,
+            "instrument_name",
+            "instruments",
         )
+        events = client.get_events()
+        self._log_preview_list(
+            project_name,
+            events,
+            "event_name",
+            "events",
+        )
+
+    def _preview_table_sync(self, table_def) -> None:
+        plan = self.schema_mgr.dry_run_sync_table(table_def)
+        log.info(
+            "[%s] Schema plan for table %s: %s",
+            table_def.project_name,
+            table_def.table_name,
+            "; ".join(plan) if plan else "No changes needed",
+        )
+
+    def _preview_records_for_dry_run(
+        self,
+        project_name: str,
+        table_def,
+        records: list[dict],
+        rows: list[dict],
+    ) -> None:
+        log.info(
+            "[%s] Retrieved %d raw records for form '%s' from source.",
+            project_name,
+            len(records),
+            table_def.source_form,
+        )
+        self._log_preview_rows(project_name, records, "source records")
+        log.info(
+            "[%s] Would load %d transformed rows into %s.",
+            project_name,
+            len(rows),
+            table_def.table_name,
+        )
+        self._log_preview_rows(project_name, rows, "transformed rows")
+
+    def _preview_view_generation(self, table_defs: dict[str, object]) -> None:
+        view_names = [f"v_{t.table_name}" for t in table_defs.values()]
+        log.info(
+            "[%s] Would generate BI views: %s",
+            next(iter(table_defs.values())).project_name if table_defs else "project",
+            ", ".join(view_names) if view_names else "none",
+        )
+
+    def _log_preview_list(
+        self,
+        project_name: str,
+        items: list[dict],
+        key: str,
+        label: str,
+        limit: int = 5,
+    ) -> None:
+        if not items:
+            log.info("[%s] No %s found in source.", project_name, label)
+            return
+        names = [item.get(key, "<unknown>") for item in items[:limit]]
+        log.info(
+            "[%s] Source %s: %d %s. Sample: %s",
+            project_name,
+            label,
+            len(items),
+            label,
+            ", ".join(str(n) for n in names),
+        )
+        if len(items) > limit:
+            log.info("[%s] ...and %d more %s", project_name, len(items) - limit, label)
+
+    def _log_preview_rows(
+        self,
+        project_name: str,
+        rows: list[dict],
+        label: str,
+        limit: int = 5,
+    ) -> None:
+        if not rows:
+            log.info("[%s] No %s to preview.", project_name, label)
+            return
+        for idx, row in enumerate(rows[:limit], start=1):
+            log.info("[%s] %s %d: %s", project_name, label, idx, row)
+        if len(rows) > limit:
+            log.info(
+                "[%s] ...and %d more %s omitted",
+                project_name,
+                len(rows) - limit,
+                label,
+            )
 
     # ------------------------------------------------------------------
     # Reference table helpers
